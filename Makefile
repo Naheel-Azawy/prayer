@@ -3,6 +3,7 @@ PREFIX = /usr/local
 HDR_CORE  = core/prayertimes.h
 SRC_CORE  = core/prayertimes.c
 SRC_CLI   = ui_cli/main.c
+SRC_PLACE = ui_cli/place.c ui_cli/place-mk.js ui_web/places.json
 SRC_INO   = ui_ino/prayer.ino
 SRC_WEB   = ui_web/index.html ui_web/main.js ui_web/pt_iface.js ui_web/ripple.css ui_web/ripple.js ui_web/style.css
 SRC_DROID = $(shell find ui_android/Prayer/app -type f -name '*.java' -or -name '*.xml')
@@ -12,7 +13,7 @@ WASM_FUNCS="[ \
 '_next_time', \
 '_remaining_to']"
 
-all:   build/prayer
+all:   build/prayer build/prayer-place
 ino:   build/prayer.ino
 web:   build/web/index.html
 droid: build/prayer.apk
@@ -20,6 +21,10 @@ droid: build/prayer.apk
 build/prayer: $(HDR_CORE) $(SRC_CORE) $(SRC_CLI)
 	mkdir -p build
 	gcc -lm $(SRC_CORE) $(SRC_CLI) -o build/prayer
+
+build/prayer-place:
+	node ui_cli/place-mk.js > build/prayer-place.c
+	gcc build/prayer-place.c -o build/prayer-place
 
 build/prayer.ino: $(HDR_CORE) $(SRC_CORE) $(SRC_INO)
 	mkdir -p build
@@ -65,10 +70,7 @@ droid-install: build/prayer.apk
 
 install: all
 	mkdir -p $(PREFIX)/bin
-	cp -f build/prayer $(PREFIX)/bin/
-	printf '#!/bin/env node\nconst places = ' > $(PREFIX)/bin/prayer-place
-	cat ui_web/places.json ui_cli/place.js   >> $(PREFIX)/bin/prayer-place
-	chmod +x $(PREFIX)/bin/prayer-place
+	cp -f build/prayer build/prayer-place $(PREFIX)/bin/
 
 uninstall:
 	rm -f $(PREFIX)/bin/prayer
