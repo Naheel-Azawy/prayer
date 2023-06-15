@@ -97,7 +97,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         mSensorManager.registerListener(this,
                 mSensorManager.getDefaultSensor(Sensor.TYPE_ORIENTATION),
                 SensorManager.SENSOR_DELAY_NORMAL);
-        wv.reload();
+        //wv.reload();
+        wv.loadUrl(wv.getUrl());
     }
 
     @Override
