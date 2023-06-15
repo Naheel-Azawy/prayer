@@ -66,6 +66,9 @@ droid-install: build/prayer.apk
 install: all
 	mkdir -p $(PREFIX)/bin
 	cp -f build/prayer $(PREFIX)/bin/
+	printf '#!/bin/env node\nconst places = ' > $(PREFIX)/bin/prayer-place
+	cat ui_web/places.json ui_cli/place.js   >> $(PREFIX)/bin/prayer-place
+	chmod +x $(PREFIX)/bin/prayer-place
 
 uninstall:
 	rm -f $(PREFIX)/bin/prayer

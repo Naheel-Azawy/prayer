@@ -5,6 +5,7 @@
 #include "../core/prayertimes.h"
 
 typedef struct {
+  char *place;
   int  time_format;
   bool mini;
   bool xfce;
@@ -121,6 +122,32 @@ void print_time(short t, int format) {
       printf(p ? " PM" : " AM");
 }
 
+void handle_env(prayer_time *pt, ui_opts *opts) {
+    char *val;
+
+    if ((val = getenv("PRAYER_PLACE")) != NULL) {
+        opts->place = val;
+    }
+    if ((val = getenv("PRAYER_TZ")) != NULL) {
+        pt->opts.time_zone = atof(val);
+    }
+    if ((val = getenv("PRAYER_LAT")) != NULL) {
+        pt->opts.lat = atof(val);
+    }
+    if ((val = getenv("PRAYER_LNG")) != NULL) {
+        pt->opts.lng = atof(val);
+    }
+    if ((val = getenv("PRAYER_METHOD")) != NULL) {
+        pt->opts.calc_method = METHODS[str2method(val)];
+    }
+    if ((val = getenv("PRAYER_ASR")) != NULL) {
+        pt->opts.asr_juristic = str2asr(val);
+    }
+    if ((val = getenv("PRAYER_HIGHLAT")) != NULL) {
+        pt->opts.adjust_high_lats = str2highlat(val);
+    }
+}
+
 // TODO: save as a config file
 void parse_args(int argc, char **argv, prayer_time *pt, ui_opts *opts) {
   for (int i = 1; i < argc; ++i) {
@@ -175,6 +202,7 @@ int main(int argc, char **argv) {
   pt.opts.lng              = 51.4974742;
   pt.opts.time_zone        = 3;
 
+  opts.place       = NULL;
   opts.time_format = TIME_12;
   opts.mini        = false;
   opts.xfce        = false;
@@ -184,6 +212,7 @@ int main(int argc, char **argv) {
   int day = t->tm_mday;
   short time_now = t->tm_hour * 60 + t->tm_min;
 
+  handle_env(&pt, &opts);
   parse_args(argc, argv, &pt, &opts);
 
   calculate_for(&pt, year, month, day);
@@ -218,6 +247,7 @@ int main(int argc, char **argv) {
       print_time(rem, TIME_24);
     }
     printf("</txt>\n<tool>\n");
+    if (opts.place) printf("*%s*\n", opts.place);
     FOR_PRAYER(p, TIMES, {
         printf("%s\t\t", TIMES_NAMES[p]);
         print_time(pt.times[p], opts.time_format);
@@ -240,6 +270,7 @@ int main(int argc, char **argv) {
     printf("</tool>\n");
 
   } else {
+    if (opts.place) printf("*%s*\n", opts.place);
     FOR_PRAYER(p, TIMES, {
         printf("%s\t\t", TIMES_NAMES[p]);
         print_time(pt.times[p], opts.time_format);
