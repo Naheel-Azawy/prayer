@@ -115,8 +115,10 @@ void print_time(short t, int format) {
     short h = t / 60,
         m = t % 60,
         p = 0;
-    if (format == TIME_12 && h > 12)
-        p = 1, h -= 12;
+    if (format == TIME_12) {
+        if (h > 12) p = 1, h -= 12;
+        if (h == 0) h = 12;
+    }
     printf("%02d:%02d", h, m);
     if (format == TIME_12)
         printf(p ? " PM" : " AM");

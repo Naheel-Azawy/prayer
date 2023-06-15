@@ -139,6 +139,9 @@ function time_human(date) {
             suffix = strings.pm;
             h -= 12;
         }
+        if (h == 0) {
+            h = 12;
+        }
     }
 
     if (h < 10) h = "0" + h;
