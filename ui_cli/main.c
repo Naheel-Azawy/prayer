@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/wait.h>
 #include "../core/prayertimes.h"
 
 typedef struct {
@@ -9,6 +11,7 @@ typedef struct {
     int  time_format;
     bool mini;
     bool xfce;
+    bool gmenu;
 } ui_opts;
 
 const char *TIMES_NAMES[] = {
@@ -36,6 +39,7 @@ void help() {
     printf("  --highlat <HIGHLAT>    high latitude adjustment method\n");
     printf("  --mini                 only show the remaining time\n");
     printf("  --xfce                 xfce panel genmon compatible output\n");
+    printf("  --gmenu                gmenu compatible output\n");
     printf("  --help                 show this help\n");
     printf("\n");
 
@@ -162,6 +166,9 @@ void parse_args(int argc, char **argv, prayer_time *pt, ui_opts *opts) {
         } else if (strcmp("--xfce", argv[i]) == 0) {
             opts->xfce = true;
 
+        } else if (strcmp("--gmenu", argv[i]) == 0) {
+            opts->gmenu = true;
+
         } else if (strcmp("--tz", argv[i]) == 0) {
             pt->opts.time_zone = atof(argv[++i]);
 
@@ -186,6 +193,44 @@ void parse_args(int argc, char **argv, prayer_time *pt, ui_opts *opts) {
 void print_rem() {
 }
 
+pid_t spawn_gmenu() {
+    int pipefd[2];
+    if (pipe(pipefd) == -1) {
+        perror("pipe");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid == -1) {
+        perror("fork");
+        exit(1);
+    }
+
+    if (pid == 0) {
+        // child: becomes gmenu, reading our output on its stdin
+        close(pipefd[1]);
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+
+        execlp("gmenu", "gmenu",
+               "--list", "--center", "--nosearch",
+               "-sb", "#ffc107", "-sf", "black",
+               "--notooltip", "-d", "320x350",
+               (char *) NULL);
+        // only reached if execlp fails
+        perror("execlp gmenu");
+        _exit(127);
+    }
+
+    // parent: redirect our own stdout to the pipe's write end so all the
+    // existing printf(...) calls below flow straight into gmenu's stdin
+    close(pipefd[0]);
+    dup2(pipefd[1], STDOUT_FILENO);
+    close(pipefd[1]);
+
+    return pid;
+}
+
 int main(int argc, char **argv) {
     time_t t_t = time(NULL);
     struct tm *t = localtime(&t_t);
@@ -207,6 +252,7 @@ int main(int argc, char **argv) {
     opts.time_format = TIME_12;
     opts.mini        = false;
     opts.xfce        = false;
+    opts.gmenu       = false;
 
     int year = 1900 + t->tm_year;
     int month = 1+ t->tm_mon;
@@ -269,6 +315,38 @@ int main(int argc, char **argv) {
                 }
             });
         printf("</tool>\n");
+
+    } else if (opts.gmenu) {
+        pid_t gmenu_pid = spawn_gmenu();
+
+        int selected = 0, i = 0;
+        FOR_PRAYER(p, TIMES, {
+                if (p == real_nxt) selected = i;
+                ++i;
+                printf(">>j {\"name\": \"%s\\t\\t", TIMES_NAMES[p]);
+                print_time(pt.times[p], opts.time_format);
+                printf("\", \"selected\": \"");
+                rem = remaining_to(pt.times, time_now, p);
+                if (rem == 0) {
+                    printf("time for %s", TIMES_NAMES[p]);
+                } else {
+                    bool neg = rem < 0;
+                    if (rem < 0) rem *= -1;
+                    print_time(rem, TIME_24);
+                    if (IS_IQAMA(p)) {
+                        printf(" (iqama)");
+                    }
+                    printf(neg ? " passed" : " remaining");
+                }
+                printf("\"}\n");
+            });
+        printf(">>select %d\n", selected);
+
+        // flush + close our stdout (the pipe's write end) so gmenu sees
+        // EOF on its stdin, then wait for it to exit
+        fflush(stdout);
+        close(STDOUT_FILENO);
+        waitpid(gmenu_pid, NULL, 0);
 
     } else {
         if (opts.place) printf("*%s*\n", opts.place);
