@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include "../core/prayertimes.h"
@@ -11,7 +12,7 @@ typedef struct {
     int  time_format;
     bool mini;
     bool xfce;
-    bool gmenu;
+    bool ntrm;
 } ui_opts;
 
 const char *TIMES_NAMES[] = {
@@ -39,7 +40,7 @@ void help() {
     printf("  --highlat <HIGHLAT>    high latitude adjustment method\n");
     printf("  --mini                 only show the remaining time\n");
     printf("  --xfce                 xfce panel genmon compatible output\n");
-    printf("  --gmenu                gmenu compatible output\n");
+    printf("  --ntrm                 show the times in an ntrm window\n");
     printf("  --help                 show this help\n");
     printf("\n");
 
@@ -166,8 +167,8 @@ void parse_args(int argc, char **argv, prayer_time *pt, ui_opts *opts) {
         } else if (strcmp("--xfce", argv[i]) == 0) {
             opts->xfce = true;
 
-        } else if (strcmp("--gmenu", argv[i]) == 0) {
-            opts->gmenu = true;
+        } else if (strcmp("--ntrm", argv[i]) == 0) {
+            opts->ntrm = true;
 
         } else if (strcmp("--tz", argv[i]) == 0) {
             pt->opts.time_zone = atof(argv[++i]);
@@ -193,7 +194,20 @@ void parse_args(int argc, char **argv, prayer_time *pt, ui_opts *opts) {
 void print_rem() {
 }
 
-pid_t spawn_gmenu() {
+// each row has its remaining time as a second line: it takes no room, except
+// under the cursor
+#define NTRM_CSS \
+    "window.ntrm .ntview { padding: 4px 0; }" \
+    "window.ntrm gridview.itemview > child {" \
+    " margin: 1px 8px; padding: 0; border-radius: 6px; }" \
+    "window.ntrm gridview.itemview > child:hover:not(:selected) { background: none; }" \
+    "window.ntrm gridview.itemview > child box.itemrow {" \
+    " margin: 0; padding: 2px 0; border-spacing: 0; }" \
+    "window.ntrm gridview.itemview > child:selected box.itemrow { padding: 1px 0; }" \
+    "window.ntrm gridview.itemview .sub { font-size: 1px; opacity: 0; }" \
+    "window.ntrm gridview.itemview > child:selected .sub { font-size: medium; opacity: 1; }"
+
+pid_t spawn_ntrm() {
     int pipefd[2];
     if (pipe(pipefd) == -1) {
         perror("pipe");
@@ -207,23 +221,27 @@ pid_t spawn_gmenu() {
     }
 
     if (pid == 0) {
-        // child: becomes gmenu, reading our output on its stdin
+        // child: becomes ntrm, reading the protocol on its stdin
         close(pipefd[1]);
         dup2(pipefd[0], STDIN_FILENO);
         close(pipefd[0]);
 
-        execlp("gmenu", "gmenu",
-               "--list", "--center", "--nosearch",
+        // ntrm reports events on stdout; nothing here needs them
+        if (freopen("/dev/null", "w", stdout) == NULL) perror("/dev/null");
+
+        execlp("ntrm", "ntrm", "script",
+               "--window", "--center", "--size=300x230",
+               "--class=prayer", "--title=prayer", "--search=off",
                "-sb", "#ffc107", "-sf", "black",
-               "--notooltip", "-d", "320x350",
+               "--css", NTRM_CSS,
                (char *) NULL);
         // only reached if execlp fails
-        perror("execlp gmenu");
+        perror("execlp ntrm");
         _exit(127);
     }
 
     // parent: redirect our own stdout to the pipe's write end so all the
-    // existing printf(...) calls below flow straight into gmenu's stdin
+    // existing printf(...) calls below flow straight into ntrm's stdin
     close(pipefd[0]);
     dup2(pipefd[1], STDOUT_FILENO);
     close(pipefd[1]);
@@ -231,9 +249,57 @@ pid_t spawn_gmenu() {
     return pid;
 }
 
+// one item per prayer; an item with a known id is replaced where it is, so
+// sending them again leaves the cursor alone
+static void send_items(prayer_time *pt, int format, short time_now) {
+    FOR_PRAYER(p, TIMES, {
+            printf(":: item \"%s\t\t", TIMES_NAMES[p]);
+            print_time(pt->times[p], format);
+            printf("\" id=%d sub=\"", (int) p);
+            short rem = remaining_to(pt->times, time_now, p);
+            if (rem == 0) {
+                printf("time for %s", TIMES_NAMES[p]);
+            } else {
+                bool neg = rem < 0;
+                if (neg) rem *= -1;
+                print_time(rem, TIME_24);
+                if (IS_IQAMA(p)) {
+                    printf(" (iqama)");
+                }
+                printf(neg ? " passed" : " remaining");
+            }
+            printf("\"\n");
+        });
+    fflush(stdout);
+}
+
+// refresh the window when the minute changes, until it is closed.
+// The clock is polled each second, which also catches up after a suspend or a
+// clock change, unlike one long sleep
+static void keep_updated(prayer_time *pt, int format, pid_t ntrm_pid,
+                         struct tm shown) {
+    while (waitpid(ntrm_pid, NULL, WNOHANG) == 0) {
+        sleep(1);
+
+        time_t t_t = time(NULL);
+        struct tm now = *localtime(&t_t);
+        bool new_day = now.tm_yday != shown.tm_yday ||
+            now.tm_year != shown.tm_year;
+        if (!new_day && now.tm_hour == shown.tm_hour &&
+            now.tm_min == shown.tm_min) continue;
+
+        if (new_day) {
+            calculate_for(pt, 1900 + now.tm_year, 1 + now.tm_mon, now.tm_mday);
+        }
+        send_items(pt, format, now.tm_hour * 60 + now.tm_min);
+        shown = now;
+    }
+}
+
 int main(int argc, char **argv) {
     time_t t_t = time(NULL);
     struct tm *t = localtime(&t_t);
+    struct tm started = *t;
     prayer_time pt;
     ui_opts opts;
     byte nxt;
@@ -252,7 +318,7 @@ int main(int argc, char **argv) {
     opts.time_format = TIME_12;
     opts.mini        = false;
     opts.xfce        = false;
-    opts.gmenu       = false;
+    opts.ntrm        = false;
 
     int year = 1900 + t->tm_year;
     int month = 1+ t->tm_mon;
@@ -316,37 +382,25 @@ int main(int argc, char **argv) {
             });
         printf("</tool>\n");
 
-    } else if (opts.gmenu) {
-        pid_t gmenu_pid = spawn_gmenu();
+    } else if (opts.ntrm) {
+        pid_t ntrm_pid = spawn_ntrm();
+        // the window may close while we write to it
+        signal(SIGPIPE, SIG_IGN);
+
+        // one column of centred rows
+        printf(":: set layout=grid grid-columns=1 label-width=40\n");
+        send_items(&pt, opts.time_format, time_now);
 
         int selected = 0, i = 0;
         FOR_PRAYER(p, TIMES, {
                 if (p == real_nxt) selected = i;
                 ++i;
-                printf(">>j {\"name\": \"%s\\t\\t", TIMES_NAMES[p]);
-                print_time(pt.times[p], opts.time_format);
-                printf("\", \"selected\": \"");
-                rem = remaining_to(pt.times, time_now, p);
-                if (rem == 0) {
-                    printf("time for %s", TIMES_NAMES[p]);
-                } else {
-                    bool neg = rem < 0;
-                    if (rem < 0) rem *= -1;
-                    print_time(rem, TIME_24);
-                    if (IS_IQAMA(p)) {
-                        printf(" (iqama)");
-                    }
-                    printf(neg ? " passed" : " remaining");
-                }
-                printf("\"}\n");
             });
-        printf(">>select %d\n", selected);
-
-        // flush + close our stdout (the pipe's write end) so gmenu sees
-        // EOF on its stdin, then wait for it to exit
+        // after the items, so that the row exists
+        printf(":: set cursor=%d\n", selected);
         fflush(stdout);
-        close(STDOUT_FILENO);
-        waitpid(gmenu_pid, NULL, 0);
+
+        keep_updated(&pt, opts.time_format, ntrm_pid, started);
 
     } else {
         if (opts.place) printf("*%s*\n", opts.place);
